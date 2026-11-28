@@ -1,0 +1,36 @@
+# systemd முறை (Docker இல்லாமல்):
+#   sudo useradd --system --home /opt/test-shop --shell /usr/sbin/nologin testshop
+#   sudo cp deploy/.env.example /etc/test-shop.env && sudo chmod 600 /etc/test-shop.env   (மதிப்புகளை மாற்றவும்)
+#   cd /opt/test-shop && npm ci && npm run build
+#   sudo cp deploy/test-shop.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now test-shop
+#   journalctl -u test-shop -f
+[Unit]
+Description=Test Shop (OmzzaCloud test app)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=testshop
+Group=testshop
+WorkingDirectory=/opt/test-shop
+EnvironmentFile=/etc/test-shop.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node backend/dist/server.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# PostgreSQL (DATABASE_URL) பயன்படுத்துவதால் கோப்பு எழுத்து தேவையில்லை; SQLite எனில்: ReadWritePaths=/opt/test-shop/data
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
