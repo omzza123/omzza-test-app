@@ -116,3 +116,31 @@ describe("omzza-test-app", () => {
     assert.equal((await app.request("/api/cron/daily-report", { method: "POST", headers: { authorization: "Bearer " } })).status, 401);
   });
 });
+
+describe("cache + queue (REDIS_URL)", () => {
+  it("products come from the cache after the first read; an order clears it and queues a confirmation", async () => {
+    const store = new Map<string, string>();
+    const jobs: { name: string; data: Record<string, unknown> }[] = [];
+    const platform: Platform = {
+      runtime: "node",
+      sql: sqlite(":memory:"),
+      config: readConfig({ PAYMENT_DELAY_MS: "0", PAYMENT_DECLINE_RATE: "0" }),
+      defer: () => undefined,
+      cache: { get: async (k) => store.get(k) ?? null, set: async (k, v) => store.set(k, v), del: async (k) => store.delete(k) },
+      jobs: { enqueue: async (name, data) => jobs.push({ name, data }) },
+    };
+    app = createApp(() => platform);
+    assert.equal((await app.request("/api/products")).headers.get("x-cache"), "miss");
+    assert.equal((await app.request("/api/products")).headers.get("x-cache"), "hit");
+    const res = await order("buyer+approve@example.com", [{ productId: "coffee-filter", quantity: 1 }]);
+    assert.equal(res.status, 201);
+    const { order: created } = (await res.json()) as any;
+    assert.equal((await app.request("/api/products")).headers.get("x-cache"), "miss");
+    assert.deepEqual(jobs, [{ name: "order-placed", data: { orderId: created.id, totalPaise: created.total_paise } }]);
+  });
+
+  it("without REDIS_URL nothing changes", async () => {
+    setup();
+    assert.equal((await app.request("/api/products")).headers.get("x-cache"), "off");
+  });
+});

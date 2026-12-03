@@ -7,6 +7,18 @@ export interface Realtime {
   url(channel: string, token: string): string;
 }
 
+/** Cache (Valkey / Redis, REDIS_URL) — products பட்டியல் */
+export interface Cache {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, ttlSeconds: number): Promise<unknown>;
+  del(key: string): Promise<unknown>;
+}
+
+/** Background jobs (BullMQ queue "shop-orders", REDIS_URL) */
+export interface Jobs {
+  enqueue(name: string, data: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface Bucket {
   get(key: string): Promise<Response | null>;
 }
@@ -32,12 +44,15 @@ export interface Platform {
   config: Config;
   realtime?: Realtime;
   bucket?: Bucket;
+  cache?: Cache;
+  jobs?: Jobs;
   /** Response அனுப்பிய பின்னும் தொடரும் வேலை (edge: waitUntil). */
   defer(task: Promise<unknown>): void;
 }
 
 const KNOWN_KEYS = [
   "DATABASE_URL",
+  "REDIS_URL",
   "PAYMENT_DECLINE_RATE",
   "PAYMENT_DELAY_MS",
   "CRON_SECRET",

@@ -21,6 +21,7 @@ type Env = { Variables: { platform: Platform; requestId: string } };
 export type PlatformResolver = (c: Context) => Platform | Promise<Platform>;
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const PRODUCTS_KEY = "shop:products:v1";
 
 function safeEqual(a: string, b: string): boolean {
   let diff = a.length ^ b.length;
@@ -130,7 +131,15 @@ export function createApp(resolve: PlatformResolver) {
   });
 
   // ── Products ───────────────────────────────────────────────────────────────
-  app.get("/api/products", async (c) => c.json({ products: await listProducts(c.get("platform").sql) }));
+  // Cache (REDIS_URL): products பட்டியல் 15 s — `x-cache: hit | miss` (சோதனைக்கு); order-க்குப் பின் நீக்கம் (stock மாறும்)
+  app.get("/api/products", async (c) => {
+    const { sql, cache } = c.get("platform");
+    const cached = cache ? await cache.get(PRODUCTS_KEY).catch(() => null) : null;
+    if (cached) return c.body(cached, 200, { "content-type": "application/json", "x-cache": "hit" });
+    const body = JSON.stringify({ products: await listProducts(sql) });
+    if (cache) await cache.set(PRODUCTS_KEY, body, 15).catch(() => undefined);
+    return c.body(body, 200, { "content-type": "application/json", "x-cache": cache ? "miss" : "off" });
+  });
 
   app.get("/api/products/:id", async (c) => {
     const product = await getProduct(c.get("platform").sql, c.req.param("id"));
@@ -158,7 +167,13 @@ export function createApp(resolve: PlatformResolver) {
     const body = await c.req.json().catch(() => {
       throw new ShopError(400, "invalid_json", "Request body must be JSON.");
     });
-    const order = await createOrder(c.get("platform"), body);
+    const platform = c.get("platform");
+    const order = await createOrder(platform, body);
+    // Stock மாறியது → products cache நீக்கம்; order உறுதிப்படுத்தல் queue-இல் (REDIS_URL இருந்தால்)
+    await platform.cache?.del(PRODUCTS_KEY).catch(() => undefined);
+    await platform.jobs?.enqueue("order-placed", { orderId: order.id, totalPaise: order.total_paise }).catch((error: unknown) => {
+      log("warn", "jobs.enqueue_failed", { message: error instanceof Error ? error.message : String(error) });
+    });
     return c.json({ order: { id: order.id, status: order.status, total_paise: order.total_paise } }, 201);
   });
 

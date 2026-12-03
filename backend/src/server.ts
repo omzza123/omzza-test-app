@@ -34,6 +34,31 @@ const platform: Platform = {
   },
 };
 
+// REDIS_URL (OmzzaCloud Cache — Valkey / Redis): products cache + BullMQ queue "shop-orders" (worker இதே process-இல்)
+const closers: Array<() => Promise<unknown>> = [];
+if (env.REDIS_URL) {
+  const { Redis } = await import("ioredis");
+  const { Queue, Worker } = await import("bullmq");
+  const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null, lazyConnect: false });
+  redis.on("error", (error) => log("warn", "cache.error", { message: error.message }));
+  platform.cache = {
+    get: (key) => redis.get(key),
+    set: (key, value, ttl) => redis.set(key, value, "EX", ttl),
+    del: (key) => redis.del(key),
+  };
+  const connection = { url: env.REDIS_URL };
+  const queue = new Queue("shop-orders", { connection, defaultJobOptions: { removeOnComplete: 200, removeOnFail: 500, attempts: 3 } });
+  platform.jobs = { enqueue: (name, data) => queue.add(name, data) };
+  // போலி "உறுதிப்படுத்தல் மின்னஞ்சல்" — உண்மையான email இல்லை; log மட்டும் (OmzzaCloud Queues-இல் job நிலைகள் தெரியும்)
+  const worker = new Worker("shop-orders", async (job) => {
+    await new Promise((r) => setTimeout(r, 200));
+    log("info", "jobs.order_placed", { jobId: job.id, orderId: job.data?.orderId });
+    return { confirmed: true };
+  }, { connection, concurrency: 4 });
+  worker.on("failed", (job, error) => log("warn", "jobs.failed", { jobId: job?.id, message: error.message }));
+  closers.push(() => worker.close(), () => queue.close(), () => redis.quit());
+}
+
 const app = createApp(() => platform);
 
 if (env.STATIC_DIR) {
@@ -57,6 +82,7 @@ async function shutdown(signal: string) {
   log("info", "server.stopping", { signal, pendingTasks: pending.size });
   server.close();
   await Promise.race([Promise.allSettled([...pending]), new Promise((r) => setTimeout(r, 10_000))]);
+  await Promise.allSettled(closers.map((close) => close()));
   await sql.close();
   process.exit(0);
 }
